@@ -1,0 +1,44 @@
+name: DF Overlay for Windows
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['overlay/VERSION']
+concurrency:
+  group: df-overlay-release
+  cancel-in-progress: false
+permissions:
+  contents: read
+jobs:
+  publish:
+    if: github.ref == 'refs/heads/main'
+    runs-on: windows-2025
+    timeout-minutes: 12
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Build, test and package
+        shell: pwsh
+        run: ./overlay/package.ps1
+      - name: Publish a new version only
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $v = (Get-Content overlay/VERSION -Raw).Trim()
+          if ($v -notmatch '^\d+\.\d+\.\d+$') { throw 'Invalid version' }
+          $tag = "overlay-v$v"
+          $last = gh api "repos/$env:GITHUB_REPOSITORY/releases/latest" --jq .tag_name
+          if ($LASTEXITCODE -ne 0 -or $last -notmatch '^overlay-v(\d+\.\d+\.\d+)$') { throw 'Check latest release' }
+          if ([version]$v -le [version]$Matches[1]) { throw 'Refusing to overwrite or downgrade a release' }
+          $files = @("overlay/dist/DF-Tactical-Overlay-$v-Windows.zip","overlay/dist/DF-Tactical-Overlay-$v-Source.zip")
+          gh release create $tag @files --target $env:GITHUB_SHA --latest --title "DELTA FORCE Tactical Overlay $v" --notes-file overlay/RELEASE.md
+          if ($LASTEXITCODE -ne 0) { throw 'Publication failed' }
+          $published = gh api "repos/$env:GITHUB_REPOSITORY/releases/tags/$tag" | ConvertFrom-Json
+          foreach ($file in $files) {
+            $asset = $published.assets | Where-Object name -eq (Split-Path $file -Leaf)
+            if ($asset.state -ne 'uploaded' -or $asset.digest -ne ('sha256:' + (Get-FileHash $file).Hash)) { throw "Check $file" }
+          }
